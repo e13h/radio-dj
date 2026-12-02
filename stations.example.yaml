@@ -28,7 +28,12 @@ llm:
 #   type: elevenlabs  -> ElevenLabs API
 # API keys are read from the env var named in api_key_env (set it in compose).
 tts:
+  # Every DJ needs a Kokoro voice: it speaks when nothing better is available
+  # and whenever a preferred provider fails (e.g. a used-up monthly quota).
   default_provider: kokoro
+  # Tried first, for DJs with a voice for it, when its API key is set. After a
+  # failure it's skipped for 15 minutes.
+  prefer: [elevenlabs]
   providers:
     kokoro:
       type: openai
@@ -40,14 +45,15 @@ tts:
     #   base_url: https://api.openai.com/v1
     #   model: gpt-4o-mini-tts
     #   api_key_env: OPENAI_API_KEY
-    # elevenlabs:
-    #   type: elevenlabs
-    #   model: eleven_multilingual_v2
-    #   api_key_env: ELEVENLABS_API_KEY
+    elevenlabs:
+      type: elevenlabs
+      model: eleven_multilingual_v2   # eleven_flash_v2_5 uses about half the credits
+      api_key_env: ELEVENLABS_API_KEY
 
-# The crew. Each DJ has a voice per TTS provider under `voices`, and speaks
-# with `tts` (default: tts.default_provider). A provider only ever gets its
-# own entry, so Kokoro voices and speeds never reach ElevenLabs.
+# The crew. Each DJ has a voice per TTS provider under `voices`; tts.prefer
+# picks which one speaks (`tts: <provider>` on a DJ overrides it). A provider
+# only ever gets its own entry, so Kokoro voices and speeds never reach
+# ElevenLabs. A DJ without an elevenlabs voice just stays on Kokoro.
 #   kokoro:     { voice: af_heart, speed: 1.2 }   voices: af_heart, af_bella,
 #               af_nicole, am_michael, am_adam, am_puck, bf_emma, bm_george, ...;
 #               blends like af_heart+af_bella work too. speed 1.0 = normal.
@@ -61,6 +67,7 @@ djs:
     name: Sunny
     voices:
       kokoro: { voice: af_heart, speed: 1.2 }
+      # elevenlabs: { voice: <voice ID> }
     persona: |
       Warm, upbeat host. Easy-going energy, light puns, loves connecting
       songs to the moment, whatever the time of day. Never over the top.
@@ -68,6 +75,7 @@ djs:
     name: Captain Cosmo
     voices:
       kokoro: { voice: am_puck, speed: 1.2 }
+      # elevenlabs: { voice: <voice ID> }
     persona: |
       A goofy, friendly space captain who hosts a radio show for kids.
       Big enthusiasm, simple words, silly sound-free jokes, and the

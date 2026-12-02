@@ -72,8 +72,11 @@ radio-kokoro               local TTS (OpenAI-compatible API)
 - **Swapping voices:** TTS providers are named in `stations.yaml`. Any
   OpenAI-compatible speech API works with `type: openai`; ElevenLabs is built in.
   Add the key to the `radio-dj` environment, give the DJ a voice for that
-  provider under `voices:`, and point its `tts:` at it. Each provider only gets
-  its own entry, so Kokoro voices and speeds never reach ElevenLabs. ElevenLabs
+  provider under `voices:`, and list the provider in `tts.prefer` (or set the
+  DJ's `tts:`). If it fails (a used-up quota, an outage), the break is spoken
+  by the DJ's voice on `tts.default_provider` instead, and the failed provider
+  is skipped for 15 minutes. Each provider only gets its own entry, so Kokoro
+  voices and speeds never reach ElevenLabs. ElevenLabs
   needs no SDK: the key only needs Text to Speech access. New provider types
   are a small class in `app/tts.py`.
 - DJ scripts come from Claude (`claude-haiku-5-5`) when `ANTHROPIC_API_KEY` is

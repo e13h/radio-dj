@@ -192,7 +192,7 @@ async def booth_config() -> dict:
 
 def _booth_dj(d) -> dict:
     """A DJ for the booth: the voice and speed shown are those of the provider it speaks with."""
-    provider, voice = d.speaker(cfg.tts.default_provider)
+    provider, voice = d.speakers(cfg.tts)[0]
     return {**d.model_dump(), "provider": provider, "voice": voice.voice, "speed": voice.speed}
 
 
@@ -201,7 +201,7 @@ async def booth_voices(dj: str) -> list[str]:
     """Voices offered by the DJ's TTS provider (OpenAI-compatible servers that list them)."""
     if dj not in cfg.djs:
         raise HTTPException(404, f"unknown DJ {dj!r}")
-    provider = cfg.tts.providers[cfg.djs[dj].speaker(cfg.tts.default_provider)[0]]
+    provider = cfg.tts.providers[cfg.djs[dj].speakers(cfg.tts)[0][0]]
     if provider.type != "openai" or not provider.base_url:
         return []
     try:
@@ -219,10 +219,10 @@ async def booth_phonemize(dj: str, text: str, voice: str | None = None) -> dict:
     """How Kokoro reads some text, as phonemes to paste into `pronunciations`."""
     if dj not in cfg.djs:
         raise HTTPException(404, f"unknown DJ {dj!r}")
-    name, current = cfg.djs[dj].speaker(cfg.tts.default_provider)
-    provider = cfg.tts.providers[name]
-    if provider.pronunciation != "kokoro" or not provider.base_url:
-        raise HTTPException(400, "this DJ's voice doesn't use Kokoro phonemes; use a sound-alike spelling")
+    kokoro = [(n, v) for n, v in cfg.djs[dj].speakers(cfg.tts) if cfg.tts.providers[n].pronunciation == "kokoro"]
+    if not kokoro or not cfg.tts.providers[kokoro[0][0]].base_url:
+        raise HTTPException(400, "this DJ has no Kokoro voice; use a sound-alike spelling")
+    provider, current = cfg.tts.providers[kokoro[0][0]], kokoro[0][1]
     root = re.sub(r"/v1/?$", "", provider.base_url.rstrip("/"))
     lang = (voice or current.voice)[:1]  # Kokoro voices start with their language: a = US, b = UK, ...
     try:
@@ -242,7 +242,7 @@ async def booth(req: BoothRequest) -> dict:
     if req.kind not in KINDS:
         raise HTTPException(400, f"kind must be one of {KINDS}")
     dj = cfg.djs[req.dj]
-    dj = dj.with_voice(dj.speaker(cfg.tts.default_provider)[0], req.voice, req.speed)
+    dj = dj.with_voice(dj.speakers(cfg.tts)[0][0], req.voice, req.speed)
     if req.persona:
         dj = dj.model_copy(update={"persona": req.persona})
     try:

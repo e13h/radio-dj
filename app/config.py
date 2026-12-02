@@ -7,6 +7,7 @@ templating on deploy, so avoid double curly braces and brace-hash pairs.
 from __future__ import annotations
 
 import datetime as dt
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -49,9 +50,18 @@ class TTSProviderConfig(BaseModel):
     # phonemes ([word](/phonemes/)); "text" only gets sound-alike spellings.
     pronunciation: Literal["kokoro", "text"] = "text"
 
+    def has_key(self) -> bool:
+        """False when the provider needs an API key and its env var is empty."""
+        return not self.api_key_env or bool(os.environ.get(self.api_key_env))
+
 
 class TTSConfig(BaseModel):
+    # Every DJ needs a voice here; it's also the fallback when a preferred
+    # provider fails.
     default_provider: str
+    # Providers tried first, in order, for DJs without their own `tts`. One
+    # is skipped when its API key isn't set or the DJ has no voice for it.
+    prefer: list[str] = Field(default_factory=list)
     providers: dict[str, TTSProviderConfig]
 
 
@@ -68,7 +78,9 @@ class Voice(BaseModel):
 class DJConfig(BaseModel):
     name: str
     persona: str
-    tts: str | None = None  # provider that speaks for this DJ; defaults to tts.default_provider
+    # Provider tried first for this DJ instead of tts.prefer. tts.default_provider
+    # still takes over when it fails.
+    tts: str | None = None
     # This DJ's voice on each provider it may use, by provider name. Settings
     # for one provider are never sent to another.
     voices: dict[str, Voice] = Field(default_factory=dict)
@@ -78,10 +90,13 @@ class DJConfig(BaseModel):
     # Loudness nudge applied by Liquidsoap to this DJ's voice, e.g. "-2 dB".
     gain: str | None = None
 
-    def speaker(self, default_provider: str) -> tuple[str, Voice]:
-        """(provider name, voice) this DJ speaks with."""
-        provider = self.tts or default_provider
-        return provider, self.voices[provider]
+    def speakers(self, tts: TTSConfig) -> list[tuple[str, Voice]]:
+        """(provider name, voice) to try, in order: preferred ones it has a voice and key for, then the default."""
+        order = [self.tts] if self.tts else list(tts.prefer)
+        names = [n for n in order if n in self.voices and tts.providers[n].has_key()]
+        if tts.default_provider in self.voices:
+            names.append(tts.default_provider)
+        return [(n, self.voices[n]) for n in dict.fromkeys(names)]
 
     def with_voice(self, provider: str, voice: str | None = None, speed: float | None = None) -> "DJConfig":
         """A copy with this provider's voice or speed changed (DJ booth)."""
@@ -243,15 +258,19 @@ class RadioConfig(BaseModel):
                 if dj_id not in self.djs:
                     raise ValueError(f"station {sid!r} references unknown dj {dj_id!r}")
         default = self.tts.default_provider
+        for name in [default, *self.tts.prefer]:
+            if name not in self.tts.providers:
+                raise ValueError(f"tts names unknown provider {name!r}")
         for dj_id, dj in self.djs.items():
             if dj.voice and default not in dj.voices:
                 dj.voices[default] = Voice(voice=dj.voice, speed=dj.speed)
             dj.voice = dj.speed = None
-            provider = dj.tts or default
-            if provider not in self.tts.providers:
-                raise ValueError(f"dj {dj_id!r} uses unknown tts provider {provider!r}")
-            if provider not in dj.voices:
-                raise ValueError(f"dj {dj_id!r} speaks with {provider!r} but has no voices.{provider} (voice and speed)")
+            if dj.tts and dj.tts not in self.tts.providers:
+                raise ValueError(f"dj {dj_id!r} uses unknown tts provider {dj.tts!r}")
+            if dj.tts and dj.tts not in dj.voices:
+                raise ValueError(f"dj {dj_id!r} speaks with {dj.tts!r} but has no voices.{dj.tts} (voice and speed)")
+            if default not in dj.voices:
+                raise ValueError(f"dj {dj_id!r} needs voices.{default}, the fallback voice")
             unknown = set(dj.voices) - set(self.tts.providers)
             if unknown:
                 raise ValueError(f"dj {dj_id!r} has voices for unknown tts provider(s) {sorted(unknown)}")

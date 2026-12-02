@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import selection
-from config import DJConfig, RadioConfig, StationConfig
+from config import DJConfig, RadioConfig, StationConfig, Voice
 from listeners import Listeners
 from pronounce import Pronouncer
 from store import Store
@@ -30,6 +30,11 @@ WORDS_PER_SECOND = 2.6
 # breaks skipped for a while) and only the latest are named.
 MAX_UNNAMED = 4
 TTS_ATTEMPTS = 3
+# After a preferred TTS provider fails (e.g. its monthly quota ran out), use
+# the fallback for this long before trying it again.
+TTS_COOLDOWN_SECONDS = 15 * 60
+# Provider name -> when to try it again. Shared by all stations: a quota is per account.
+TTS_DOWN_UNTIL: dict[str, float] = {}
 RETRY_SECONDS = 15  # after a failure preparing the next item
 
 
@@ -501,26 +506,43 @@ class Station:
             log.info("[%s] researched %s - %s: %s", self.sid, artist, title, notes.replace("\n", " | ") or "nothing found")
         return notes
 
-    def spoken_text(self, text: str, dj: DJConfig) -> str:
+    def _speakers(self, dj: DJConfig) -> list[tuple[str, Voice]]:
+        """The DJ's providers in order, minus preferred ones cooling down after a failure."""
+        speakers = dj.speakers(self.cfg.tts)
+        now = time.time()
+        return [s for s in speakers[:-1] if TTS_DOWN_UNTIL.get(s[0], 0) <= now] + speakers[-1:]
+
+    def spoken_text(self, text: str, dj: DJConfig, provider: str | None = None) -> str:
         """The text as sent to TTS, with pronunciation fixes applied."""
-        style = self.cfg.tts.providers[dj.speaker(self.cfg.tts.default_provider)[0]].pronunciation
-        return self.pronouncer.apply(text, style)
+        provider = provider or self._speakers(dj)[0][0]
+        return self.pronouncer.apply(text, self.cfg.tts.providers[provider].pronunciation)
 
     async def speak(self, text: str, dj: DJConfig) -> Path:
-        """Render text in the DJ's voice, retrying a flaky TTS server."""
+        """Render text in the DJ's voice. A preferred provider gets one try, then
+        the fallback (tts.default_provider) takes over, retrying a flaky server."""
         path = self.voice_dir / f"{uuid.uuid4().hex}.mp3"
-        name, voice = dj.speaker(self.cfg.tts.default_provider)
-        provider = self.tts[name]
-        text = self.spoken_text(text, dj)
-        for attempt in range(1, TTS_ATTEMPTS + 1):
-            try:
-                await provider.synthesize(text, voice, path)
-                return path
-            except Exception as e:
-                if attempt == TTS_ATTEMPTS:
-                    raise
-                log.warning("[%s] TTS attempt %d failed (%s); retrying", self.sid, attempt, e)
-                await asyncio.sleep(10)
+        speakers = self._speakers(dj)
+        for i, (name, voice) in enumerate(speakers):
+            fallback = i == len(speakers) - 1
+            spoken = self.spoken_text(text, dj, name)
+            for attempt in range(1, (TTS_ATTEMPTS if fallback else 1) + 1):
+                try:
+                    await self.tts[name].synthesize(spoken, voice, path)
+                    if i:
+                        log.info("[%s] spoke with %s instead", self.sid, name)
+                    return path
+                except Exception as e:
+                    if not fallback:
+                        TTS_DOWN_UNTIL[name] = time.time() + TTS_COOLDOWN_SECONDS
+                        log.warning(
+                            "[%s] TTS %s failed (%s); falling back for %d min",
+                            self.sid, name, e, TTS_COOLDOWN_SECONDS // 60,
+                        )
+                        break
+                    if attempt == TTS_ATTEMPTS:
+                        raise
+                    log.warning("[%s] TTS %s attempt %d failed (%s); retrying", self.sid, name, attempt, e)
+                    await asyncio.sleep(10)
         raise AssertionError("unreachable")
 
     async def audition(self, dj_id: str, dj: DJConfig, phase: str, include: list[str] | None) -> dict:
