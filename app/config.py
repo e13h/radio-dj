@@ -55,14 +55,39 @@ class TTSConfig(BaseModel):
     providers: dict[str, TTSProviderConfig]
 
 
+class Voice(BaseModel):
+    """A DJ's voice on one TTS provider."""
+
+    voice: str  # provider-specific: a Kokoro voice or blend, an ElevenLabs voice ID, ...
+    speed: float | None = None  # speaking rate, 1.0 = normal (overrides the provider's speed)
+    # ElevenLabs only: voice_settings sent as-is, e.g. stability, similarity_boost,
+    # style, use_speaker_boost. Ignored by other providers.
+    settings: dict = Field(default_factory=dict)
+
+
 class DJConfig(BaseModel):
     name: str
     persona: str
-    voice: str
-    tts: str | None = None  # provider name; defaults to tts.default_provider
-    speed: float | None = None  # speaking rate, 1.0 = normal (overrides the provider's speed)
+    tts: str | None = None  # provider that speaks for this DJ; defaults to tts.default_provider
+    # This DJ's voice on each provider it may use, by provider name. Settings
+    # for one provider are never sent to another.
+    voices: dict[str, Voice] = Field(default_factory=dict)
+    # Shorthand for voices.<tts.default_provider>, as older configs have it.
+    voice: str | None = None
+    speed: float | None = None
     # Loudness nudge applied by Liquidsoap to this DJ's voice, e.g. "-2 dB".
     gain: str | None = None
+
+    def speaker(self, default_provider: str) -> tuple[str, Voice]:
+        """(provider name, voice) this DJ speaks with."""
+        provider = self.tts or default_provider
+        return provider, self.voices[provider]
+
+    def with_voice(self, provider: str, voice: str | None = None, speed: float | None = None) -> "DJConfig":
+        """A copy with this provider's voice or speed changed (DJ booth)."""
+        current = self.voices[provider]
+        changed = current.model_copy(update={"voice": voice or current.voice, "speed": speed or current.speed})
+        return self.model_copy(update={"voices": {**self.voices, provider: changed}})
 
 
 class Shift(BaseModel):
@@ -110,7 +135,9 @@ class BreakLength(BaseModel):
 
 
 class TalkConfig(BaseModel):
-    every_n_tracks: int = 1
+    # A break every N songs. Each song is named on air once, so with 2 a break
+    # names the song or two since the last one (or introduces the next).
+    every_n_tracks: int = 2
     # Used when `lengths` is empty: every break gets this word limit.
     max_words: int = 60
     # Each break rolls one length by weight, e.g. short/medium/long.
@@ -146,6 +173,8 @@ class DeepDiveConfig(BaseModel):
     max_tracks: int = 15
     # Don't revisit the same artist for this many days.
     artist_cooldown_days: float = 30
+    # During a deep dive the DJ chimes in every N tracks (with a fact about the artist).
+    talk_every_n_tracks: int = 3
 
 
 class StationConfig(BaseModel):
@@ -213,10 +242,19 @@ class RadioConfig(BaseModel):
             for dj_id in [st.default_dj] + [s.dj for s in st.schedule]:
                 if dj_id not in self.djs:
                     raise ValueError(f"station {sid!r} references unknown dj {dj_id!r}")
+        default = self.tts.default_provider
         for dj_id, dj in self.djs.items():
-            provider = dj.tts or self.tts.default_provider
+            if dj.voice and default not in dj.voices:
+                dj.voices[default] = Voice(voice=dj.voice, speed=dj.speed)
+            dj.voice = dj.speed = None
+            provider = dj.tts or default
             if provider not in self.tts.providers:
                 raise ValueError(f"dj {dj_id!r} uses unknown tts provider {provider!r}")
+            if provider not in dj.voices:
+                raise ValueError(f"dj {dj_id!r} speaks with {provider!r} but has no voices.{provider} (voice and speed)")
+            unknown = set(dj.voices) - set(self.tts.providers)
+            if unknown:
+                raise ValueError(f"dj {dj_id!r} has voices for unknown tts provider(s) {sorted(unknown)}")
         return self
 
 

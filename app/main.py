@@ -183,11 +183,17 @@ async def booth_config() -> dict:
             sid: {"name": st.st.name, "on_air": st.st.dj_at(dt.datetime.now(st.tz))}
             for sid, st in stations.items()
         },
-        "djs": {k: d.model_dump() for k, d in cfg.djs.items()},
+        "djs": {k: _booth_dj(d) for k, d in cfg.djs.items()},
         "segments": SEGMENTS,
         "kinds": KINDS,
         "claude": next(iter(stations.values())).writer.active() if stations else False,
     }
+
+
+def _booth_dj(d) -> dict:
+    """A DJ for the booth: the voice and speed shown are those of the provider it speaks with."""
+    provider, voice = d.speaker(cfg.tts.default_provider)
+    return {**d.model_dump(), "provider": provider, "voice": voice.voice, "speed": voice.speed}
 
 
 @app.get("/api/booth/voices")
@@ -195,7 +201,7 @@ async def booth_voices(dj: str) -> list[str]:
     """Voices offered by the DJ's TTS provider (OpenAI-compatible servers that list them)."""
     if dj not in cfg.djs:
         raise HTTPException(404, f"unknown DJ {dj!r}")
-    provider = cfg.tts.providers[cfg.djs[dj].tts or cfg.tts.default_provider]
+    provider = cfg.tts.providers[cfg.djs[dj].speaker(cfg.tts.default_provider)[0]]
     if provider.type != "openai" or not provider.base_url:
         return []
     try:
@@ -213,11 +219,12 @@ async def booth_phonemize(dj: str, text: str, voice: str | None = None) -> dict:
     """How Kokoro reads some text, as phonemes to paste into `pronunciations`."""
     if dj not in cfg.djs:
         raise HTTPException(404, f"unknown DJ {dj!r}")
-    provider = cfg.tts.providers[cfg.djs[dj].tts or cfg.tts.default_provider]
+    name, current = cfg.djs[dj].speaker(cfg.tts.default_provider)
+    provider = cfg.tts.providers[name]
     if provider.pronunciation != "kokoro" or not provider.base_url:
         raise HTTPException(400, "this DJ's voice doesn't use Kokoro phonemes; use a sound-alike spelling")
     root = re.sub(r"/v1/?$", "", provider.base_url.rstrip("/"))
-    lang = (voice or cfg.djs[dj].voice)[:1]  # Kokoro voices start with their language: a = US, b = UK, ...
+    lang = (voice or current.voice)[:1]  # Kokoro voices start with their language: a = US, b = UK, ...
     try:
         async with httpx.AsyncClient(timeout=20) as http:
             r = await http.post(f"{root}/dev/phonemize", json={"text": text, "language": lang})
@@ -234,8 +241,10 @@ async def booth(req: BoothRequest) -> dict:
         raise HTTPException(404, f"unknown DJ {req.dj!r}")
     if req.kind not in KINDS:
         raise HTTPException(400, f"kind must be one of {KINDS}")
-    changes = {k: v for k, v in {"persona": req.persona, "voice": req.voice, "speed": req.speed}.items() if v}
-    dj = cfg.djs[req.dj].model_copy(update=changes)
+    dj = cfg.djs[req.dj]
+    dj = dj.with_voice(dj.speaker(cfg.tts.default_provider)[0], req.voice, req.speed)
+    if req.persona:
+        dj = dj.model_copy(update={"persona": req.persona})
     try:
         if req.text:
             started = time.monotonic()
@@ -381,9 +390,17 @@ async function init() {
 }
 function yamlFor(dj) {
   const d = conf.djs[dj];
-  const lines = ["  " + dj + ":", "    name: " + d.name, "    voice: " + $("voice").value];
-  if ($("speed").value) lines.push("    speed: " + $("speed").value);
+  const lines = ["  " + dj + ":", "    name: " + d.name];
   if (d.tts) lines.push("    tts: " + d.tts);
+  lines.push("    voices:");
+  for (const [p, v] of Object.entries(d.voices)) {
+    const mine = p === d.provider;
+    const fields = ["voice: " + (mine ? $("voice").value.trim() : v.voice)];
+    const speed = mine ? $("speed").value : v.speed;
+    if (speed) fields.push("speed: " + speed);
+    if (Object.keys(v.settings || {}).length) fields.push("settings: " + JSON.stringify(v.settings));
+    lines.push("      " + p + ": { " + fields.join(", ") + " }");
+  }
   if (d.gain) lines.push("    gain: \"" + d.gain + "\"");
   lines.push("    persona: |");
   $("persona").value.trim().split("\n").forEach(l => lines.push("      " + l));

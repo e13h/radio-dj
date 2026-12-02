@@ -79,7 +79,7 @@ def station(tmp_path):
 
 def request(st, include, phase="normal", handoff=None):
     when = dt.datetime(2026, 12, 1, 13, 24)
-    return asyncio.run(st.build_break_request(PEOPLE, THUNDER, phase, "d", include, when, handoff))
+    return asyncio.run(st.build_break_request([PEOPLE], THUNDER, phase, "d", include, when, handoff))
 
 
 def test_time_only_when_it_may_be_said(tmp_path):
@@ -92,18 +92,21 @@ def test_time_only_when_it_may_be_said(tmp_path):
 
 def test_memory_and_research_go_into_the_request(tmp_path):
     st = station(tmp_path)
-    st.store.record_break("main", "d", "Thunder has gone Diamond.", break_subjects(None, THUNDER))
+    st.store.record_break("main", "d", "Thunder has gone Diamond.", break_subjects([], THUNDER))
     for i in range(12):
         st.store.record_break("main", "d", f"filler {i}", ["Someone Else"])
     st.store.record_break("main", "d", "Rick Rubin produced Mercury.", ["Imagine Dragons"])
 
-    req = request(st, ["back_announce"])
+    req = request(st, ["back_announce", "coming_up"])
     assert len(req.recent_breaks) == 10 and req.recent_breaks[0] == "Rick Rubin produced Mercury."
     # Out of the recent window but still remembered; what's in the window isn't sent twice.
     assert req.already_said == {"Imagine Dragons": ["Thunder has gone Diamond."]}
     assert req.song_notes == {} and st.writer.researched == []  # no fun fact, no research
 
+    # Only songs this break names are researched: the next song only when it's introduced.
     req = request(st, ["back_announce", "fun_fact"])
-    assert req.song_notes == {"People by Jon McLaughlin": "notes on People", "Thunder by Imagine Dragons": "notes on Thunder"}
-    request(st, ["fun_fact"])
+    assert req.song_notes == {"People by Jon McLaughlin": "notes on People"}
+    req = request(st, ["back_announce", "coming_up", "fun_fact"])
+    assert set(req.song_notes) == {"People by Jon McLaughlin", "Thunder by Imagine Dragons"}
+    request(st, ["coming_up", "fun_fact"])
     assert st.writer.researched == ["People", "Thunder"]  # cached after the first lookup

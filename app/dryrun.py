@@ -27,7 +27,7 @@ from pathlib import Path
 import yaml
 
 from config import RadioConfig
-from station import WORDS_PER_SECOND, Station, break_subjects
+from station import MAX_UNNAMED, WORDS_PER_SECOND, Station, break_subjects
 from store import Store
 from subsonic import Subsonic
 from writer import Writer
@@ -109,7 +109,7 @@ async def run(args: argparse.Namespace) -> None:
 
         # Simulated clock: each break airs after the previous song finishes.
         clock = dt.datetime.now(st.tz)
-        st._eta = lambda prev: clock  # type: ignore[method-assign]
+        st._eta = lambda played: clock  # type: ignore[method-assign]
 
         talk = st.st.talk
         print(f"{st.st.name}: {len(st.songs)} songs, seed {seed} (rerun with --seed {seed} for the same songs)")
@@ -124,13 +124,15 @@ async def run(args: argparse.Namespace) -> None:
             print(f"Lengths: every break max {talk.max_words} words")
         print()
 
-        prev, first, slot = None, True, 0
+        unnamed: list[dict] = []  # played since the last break, not yet named on air
+        first, slot = True, 0
         if not args.sign_on:
-            # Join mid-show: one song has already played, so every break is a regular one.
-            prev, _ = st._next_song()
-            st.store.record_play(st.sid, prev)
-            st.tracks_since_talk = 1
-            clock += dt.timedelta(seconds=float(prev.get("duration") or 210))
+            # Join mid-show: a break is due after the song that's playing.
+            song, _ = st._next_song()
+            st.store.record_play(st.sid, song)
+            unnamed = [song]
+            st.tracks_since_talk = st.st.talk.every_n_tracks
+            clock += dt.timedelta(seconds=float(song.get("duration") or 210))
             first = False
         if args.deep_dive is not None and st.request_deep_dive(args.deep_dive or None) is None:
             sys.exit(f"no artist named {args.deep_dive!r} in this library")
@@ -143,13 +145,16 @@ async def run(args: argparse.Namespace) -> None:
                     f"(No deep dive: no artist has {st.st.deep_dive.min_tracks}+ tracks"
                     f"{' matching ' + repr(args.deep_dive) if args.deep_dive else ''} that isn't in its cooldown.)\n"
                 )
-            if st._should_talk(prev, phase, first):
+            named_next = False
+            if st._should_talk(unnamed, phase, first):
                 slot += 1
-                dj_id, req, text = await st.write_break(prev, song, "sign_on" if first else phase)
+                played, unnamed = unnamed, []
+                dj_id, req, text = await st.write_break(played, song, "sign_on" if first else phase)
                 dj = cfg.djs[dj_id]
                 st.on_air_dj = dj_id
-                st.store.record_break(st.sid, dj_id, text, break_subjects(prev, song))
+                st.store.record_break(st.sid, dj_id, text, break_subjects(played, req.up_next))
                 st.tracks_since_talk = 0
+                named_next = req.up_next is not None
                 words = len(text.split())
                 lengths[req.length or "-"] += 1
                 word_counts.append(words)
@@ -165,8 +170,9 @@ async def run(args: argparse.Namespace) -> None:
                     if x
                 )
                 print(f"#{slot:<2} {label}")
-                print(f"    after:  {song_line(prev)}")
-                print(f"    before: {song_line(song)}")
+                for s in played:
+                    print(f"    played: {song_line(s)}")
+                print(f"    next:   {song_line(song)}{'' if named_next else '  (not named)'}")
                 for name, notes in req.song_notes.items():
                     print(f"    research, {name}:")
                     print(wrap(notes.replace("\n", " | "), indent="      "))
@@ -182,7 +188,9 @@ async def run(args: argparse.Namespace) -> None:
             st.store.record_play(st.sid, song)
             st.tracks_since_talk += 1
             clock += dt.timedelta(seconds=float(song.get("duration") or 210))
-            prev, first = song, False
+            if not named_next:
+                unnamed = (unnamed + [song])[-MAX_UNNAMED:]
+            first = False
 
         avg = sum(word_counts) / len(word_counts)
         mix = ", ".join(f"{n} {c}" for n, c in lengths.most_common())

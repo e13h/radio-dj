@@ -1,7 +1,7 @@
 """Text-to-speech providers.
 
-Every provider implements one method: `synthesize(text, voice, dest, speed)`
-that writes an MP3 to dest. To add a provider, write a class with that method and
+Every provider implements one method, `synthesize(text, voice, dest)`, that
+writes an MP3 to dest. `voice` is the DJ's voice for that provider only. To add a provider, write a class with that method and
 register it in PROVIDER_TYPES; stations.yaml then selects it by name.
 """
 
@@ -13,11 +13,11 @@ from typing import Protocol
 
 import httpx
 
-from config import TTSProviderConfig
+from config import TTSProviderConfig, Voice
 
 
 class TTSProvider(Protocol):
-    async def synthesize(self, text: str, voice: str, dest: Path, speed: float | None = None) -> None: ...
+    async def synthesize(self, text: str, voice: Voice, dest: Path) -> None: ...
 
 
 def _api_key(cfg: TTSProviderConfig) -> str | None:
@@ -45,12 +45,12 @@ class OpenAICompatibleTTS:
         self.cfg = cfg
         self.http = httpx.AsyncClient(timeout=120.0)
 
-    async def synthesize(self, text: str, voice: str, dest: Path, speed: float | None = None) -> None:
+    async def synthesize(self, text: str, voice: Voice, dest: Path) -> None:
         headers = {}
         if key := _api_key(self.cfg):
             headers["Authorization"] = f"Bearer {key}"
-        body = {"model": self.cfg.model or "tts-1", "input": text, "voice": voice, "response_format": "mp3"}
-        if speed := speed or self.cfg.speed:
+        body = {"model": self.cfg.model or "tts-1", "input": text, "voice": voice.voice, "response_format": "mp3"}
+        if speed := voice.speed or self.cfg.speed:
             body["speed"] = speed
         r = await self.http.post(f"{self.cfg.base_url.rstrip('/')}/audio/speech", json=body, headers=headers)
         await _write(r, dest)
@@ -62,12 +62,15 @@ class ElevenLabsTTS:
         self.base_url = (cfg.base_url or "https://api.elevenlabs.io/v1").rstrip("/")
         self.http = httpx.AsyncClient(timeout=120.0)
 
-    async def synthesize(self, text: str, voice: str, dest: Path, speed: float | None = None) -> None:
+    async def synthesize(self, text: str, voice: Voice, dest: Path) -> None:
         body: dict = {"text": text, "model_id": self.cfg.model or "eleven_multilingual_v2"}
-        if speed := speed or self.cfg.speed:
-            body["voice_settings"] = {"speed": speed}
+        settings = dict(voice.settings)
+        if speed := voice.speed or self.cfg.speed:
+            settings["speed"] = speed
+        if settings:
+            body["voice_settings"] = settings
         r = await self.http.post(
-            f"{self.base_url}/text-to-speech/{voice}",
+            f"{self.base_url}/text-to-speech/{voice.voice}",
             params={"output_format": "mp3_44100_128"},
             headers={"xi-api-key": _api_key(self.cfg) or ""},
             json=body,

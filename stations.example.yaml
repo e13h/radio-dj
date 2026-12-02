@@ -45,22 +45,29 @@ tts:
     #   model: eleven_multilingual_v2
     #   api_key_env: ELEVENLABS_API_KEY
 
-# The crew. `voice` is provider-specific (Kokoro: af_heart, af_bella,
-# af_nicole, am_michael, am_adam, am_puck, bf_emma, bm_george, ...; blends
-# like af_heart+af_bella work too). Optional `speed` (1.0 = normal).
+# The crew. Each DJ has a voice per TTS provider under `voices`, and speaks
+# with `tts` (default: tts.default_provider). A provider only ever gets its
+# own entry, so Kokoro voices and speeds never reach ElevenLabs.
+#   kokoro:     { voice: af_heart, speed: 1.2 }   voices: af_heart, af_bella,
+#               af_nicole, am_michael, am_adam, am_puck, bf_emma, bm_george, ...;
+#               blends like af_heart+af_bella work too. speed 1.0 = normal.
+#   elevenlabs: { voice: <voice ID>, speed: 1.1, settings: { stability: 0.5 } }
+#               the voice ID from their voice library; speed 0.7-1.2; settings
+#               are ElevenLabs voice_settings (stability, similarity_boost,
+#               style, use_speaker_boost).
 # Try changes first in the DJ booth: <public_url>/booth
 djs:
   sunny:
     name: Sunny
-    voice: af_heart
-    speed: 1.2
+    voices:
+      kokoro: { voice: af_heart, speed: 1.2 }
     persona: |
       Warm, upbeat host. Easy-going energy, light puns, loves connecting
       songs to the moment, whatever the time of day. Never over the top.
   cosmo:
     name: Captain Cosmo
-    voice: am_puck
-    speed: 1.2
+    voices:
+      kokoro: { voice: am_puck, speed: 1.2 }
     persona: |
       A goofy, friendly space captain who hosts a radio show for kids.
       Big enthusiasm, simple words, silly sound-free jokes, and the
@@ -89,15 +96,15 @@ stations:
     #   - { dj: someone_else, start: "18:00", end: "06:00" }
     default_dj: sunny
     talk:
-      every_n_tracks: 1
+      every_n_tracks: 2   # a break every 2 songs; each song is named on air once
       # Each break rolls one length by weight. `words` is the limit Claude
       # gets; `extras` caps how many optional segments (coming up, fun fact,
       # stats, time, station id) a break that long may include.
       # Try changes with ./dryrun.sh main --seed <n>.
       lengths:
-        short:  { words: 15, weight: 4, extras: 0 }
-        medium: { words: 35, weight: 3, extras: 1 }
-        long:   { words: 70, weight: 1 }
+        short:  { words: 25, weight: 4, extras: 0 }   # room to name two songs
+        medium: { words: 45, weight: 3, extras: 1 }
+        long:   { words: 80, weight: 1 }
       overlap_seconds: 0   # 0 = DJ never talks over music; up to 3 = talks over song ends/intros
       segments:          # chance each extra shows up in a break (0-1)
         coming_up: 0.5
@@ -125,11 +132,11 @@ stations:
     shuffle: rotation
     default_dj: cosmo
     talk:
-      every_n_tracks: 1
+      every_n_tracks: 2
       lengths:
-        short:  { words: 12, weight: 4, extras: 0 }
-        medium: { words: 25, weight: 3, extras: 1 }
-        long:   { words: 45, weight: 1 }
+        short:  { words: 20, weight: 4, extras: 0 }
+        medium: { words: 35, weight: 3, extras: 1 }
+        long:   { words: 55, weight: 1 }
       overlap_seconds: 0
       segments:
         coming_up: 0.6

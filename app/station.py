@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 
 BIO_CHARS = 1500
 WORDS_PER_SECOND = 2.6
+# Songs a break may name that played since the last one. More than this (e.g.
+# breaks skipped for a while) and only the latest are named.
+MAX_UNNAMED = 4
 TTS_ATTEMPTS = 3
 RETRY_SECONDS = 15  # after a failure preparing the next item
 
@@ -76,9 +79,9 @@ class Item:
         return d
 
 
-def break_subjects(prev: dict | None, nxt: dict | None) -> list[str]:
-    """The artists a break between these two songs is about."""
-    return list(dict.fromkeys(s["artist"] for s in (prev, nxt) if s and s.get("artist")))
+def break_subjects(played: list[dict], nxt: dict | None) -> list[str]:
+    """The artists a break naming these songs is about."""
+    return list(dict.fromkeys(s["artist"] for s in [*played, nxt] if s and s.get("artist")))
 
 
 class Station:
@@ -130,7 +133,10 @@ class Station:
         # breaks are written about one song before they air.
         self.pending: deque[Item] = deque()
         self._preparing: asyncio.Task | None = None
-        self._prev: dict | None = None  # the last song prepared
+        # Songs prepared since the last break and not yet named on air, oldest
+        # first. Every song is named once: by the break after it, or by the
+        # break before it if that one introduces it.
+        self._unnamed: list[dict] = []
         self._first = True
         # Items prepared or handed to Liquidsoap but not yet on air, in play order.
         self.upcoming: list[Item] = []
@@ -271,19 +277,26 @@ class Station:
         """Prepare the next song, and the break before it if it's time to talk."""
         if not self.songs:
             await self.refresh_library()
-        prev, first = self._prev, self._first
+        played, first = list(self._unnamed), self._first
         song, phase = self._next_song()
         song_item = await self._prepare_song(song)
-        items = [song_item]
-        if self._should_talk(prev, phase, first) and await self._anyone_listening(prev):
-            voice = await self._prepare_break(prev, song, "sign_on" if first else phase)
-            if voice:
-                items.insert(0, voice)
-                self.tracks_since_talk = 0
+        items, named_next = [song_item], False
+        if self._should_talk(played, phase, first):
+            if await self._anyone_listening(played):
+                voice, req = await self._prepare_break(played, song, "sign_on" if first else phase)
+                if voice:
+                    items.insert(0, voice)
+                    self.tracks_since_talk = 0
+                    self._unnamed = []
+                    named_next = "coming_up" in req.include
+            else:
+                self._unnamed = []  # nobody heard them; don't name them later
+        if not named_next:
+            self._unnamed = (self._unnamed + [song])[-MAX_UNNAMED:]
         self.upcoming += items
         self.pending += items
         self.tracks_since_talk += 1
-        self._prev, self._first = song, False
+        self._first = False
 
     def _next_song(self) -> tuple[dict, str]:
         """Pick the next song. The phase describes the break that precedes it."""
@@ -329,21 +342,27 @@ class Station:
         if not found:
             return False
         artist_id, artist, tracks = found
+        # Skip what just played or is lined up, so the dive doesn't repeat it.
+        recent = set(self.store.recent_song_ids(self.sid, 20)) | self.queued_song_ids
+        tracks = [t for t in tracks if t["id"] not in recent] or list(tracks)
         self.store.record_deep_dive(self.sid, artist_id, artist)
         self.dive_tracks = list(tracks)
         self.dive_info = {"artist": artist, "artist_id": artist_id, "track_number": 0, "total_tracks": len(tracks)}
         log.info("[%s] deep dive: %s (%d tracks)", self.sid, artist, len(tracks))
         return True
 
-    def _should_talk(self, prev: dict | None, phase: str, first: bool) -> bool:
-        if first or phase != "normal":
+    def _should_talk(self, played: list[dict], phase: str, first: bool) -> bool:
+        if first or phase in ("deep_dive_start", "deep_dive_end"):
             return True
-        if self.on_air_dj and self.on_air_dj != self.st.dj_at(self._eta(prev)):
-            return True  # shift change
-        n = self.st.talk.every_n_tracks
+        if phase == "deep_dive_track":
+            n = self.st.deep_dive.talk_every_n_tracks
+        else:
+            if self.on_air_dj and self.on_air_dj != self.st.dj_at(self._eta(played)):
+                return True  # shift change
+            n = self.st.talk.every_n_tracks
         return n > 0 and self.tracks_since_talk >= n
 
-    async def _anyone_listening(self, prev: dict | None) -> bool:
+    async def _anyone_listening(self, played: list[dict]) -> bool:
         """Skip breaks (no Claude, no TTS) while nobody is tuned in, or Icecast can't say."""
         if self.listeners is None:
             return True
@@ -353,13 +372,13 @@ class Station:
             self.audience = audience
         if not audience:
             # Whoever tunes in later hears the DJ on shift then, without a stale handoff.
-            self.on_air_dj = self.st.dj_at(self._eta(prev))
+            self.on_air_dj = self.st.dj_at(self._eta(played))
         return audience
 
-    def _eta(self, prev: dict | None) -> dt.datetime:
+    def _eta(self, played: list[dict]) -> dt.datetime:
         """When the next break would air: after what's playing and everything lined up behind it.
 
-        `prev` is already in `upcoming`; the parameter is kept so dry runs can fake the clock.
+        `played` is already in `upcoming`; the parameter is kept so dry runs can fake the clock.
         """
         now = time.time()
         seconds = sum(it.duration for it in self.upcoming)
@@ -404,9 +423,9 @@ class Station:
         name = self.talk_rng.choices(names, weights=[lengths[n].weight for n in names])[0]
         return name, lengths[name].words, lengths[name].extras
 
-    def pick_segments(self, prev: dict | None, phase: str, max_extras: int | None = None) -> list[str]:
+    def pick_segments(self, played: list[dict], phase: str, max_extras: int | None = None) -> list[str]:
         seg = self.st.talk.segments
-        include = ["back_announce"] if prev else []
+        include = ["back_announce"] if played else []
         required = []
         if phase in ("sign_on", "deep_dive_start", "deep_dive_end"):
             required.append("coming_up")
@@ -425,7 +444,7 @@ class Station:
 
     async def build_break_request(
         self,
-        prev: dict | None,
+        played: list[dict],
         nxt: dict,
         phase: str,
         dj_id: str,
@@ -439,8 +458,9 @@ class Station:
             kind=phase,
             max_words=max_words or self.st.talk.max_words,
             length=length,
-            just_played=prev,
-            up_next=nxt,
+            just_played=list(played),
+            # The next song is only named when the break introduces it.
+            up_next=nxt if "coming_up" in include else None,
             include=include,
             handoff_from=handoff_from,
         )
@@ -449,11 +469,12 @@ class Station:
             req.air_time = when.strftime("%A %-I:%M %p")
         talk = self.st.talk
         req.recent_breaks = [b["text"] for b in self.store.recent_breaks(self.sid, talk.recent_breaks)]
-        said = self.store.said_about(self.sid, break_subjects(prev, nxt), time.time() - talk.memory_days * 86400)
+        named = [*played, req.up_next]
+        said = self.store.said_about(self.sid, break_subjects(played, req.up_next), time.time() - talk.memory_days * 86400)
         recent = set(req.recent_breaks)
         req.already_said = {a: kept for a, texts in said.items() if (kept := [t for t in texts if t not in recent])}
         if "fun_fact" in include:
-            for song in (prev, nxt):
+            for song in named:
                 if bio := await self._bio(song):
                     req.artist_notes[bio[0]] = bio[1]
                 if notes := await self._song_notes(song):
@@ -482,17 +503,18 @@ class Station:
 
     def spoken_text(self, text: str, dj: DJConfig) -> str:
         """The text as sent to TTS, with pronunciation fixes applied."""
-        style = self.cfg.tts.providers[dj.tts or self.cfg.tts.default_provider].pronunciation
+        style = self.cfg.tts.providers[dj.speaker(self.cfg.tts.default_provider)[0]].pronunciation
         return self.pronouncer.apply(text, style)
 
     async def speak(self, text: str, dj: DJConfig) -> Path:
         """Render text in the DJ's voice, retrying a flaky TTS server."""
         path = self.voice_dir / f"{uuid.uuid4().hex}.mp3"
-        provider = self.tts[dj.tts or self.cfg.tts.default_provider]
+        name, voice = dj.speaker(self.cfg.tts.default_provider)
+        provider = self.tts[name]
         text = self.spoken_text(text, dj)
         for attempt in range(1, TTS_ATTEMPTS + 1):
             try:
-                await provider.synthesize(text, dj.voice, path, speed=dj.speed)
+                await provider.synthesize(text, voice, path)
                 return path
             except Exception as e:
                 if attempt == TTS_ATTEMPTS:
@@ -509,14 +531,14 @@ class Station:
         """
         if not self.songs:
             await self.refresh_library()
-        prev, nxt = self.rng.sample(self.songs, 2) if len(self.songs) > 1 else (None, self.songs[0])
+        *played, nxt = self.rng.sample(self.songs, min(3, len(self.songs)))
         if phase == "sign_on":
-            prev = None
+            played = []
         length, words, max_extras = self.pick_length()
         if include is None:
-            include = self.pick_segments(prev, phase, max_extras)
+            include = self.pick_segments(played, phase, max_extras)
         req = await self.build_break_request(
-            prev, nxt, phase, dj_id, include, dt.datetime.now(self.tz), max_words=words, length=length
+            played, nxt, phase, dj_id, include, dt.datetime.now(self.tz), max_words=words, length=length
         )
         if phase.startswith("deep_dive"):
             req.deep_dive = {"artist": nxt.get("artist"), "track_number": 1 if phase == "deep_dive_start" else 3,
@@ -531,32 +553,35 @@ class Station:
             "length": f"{length} (max {words} words)" if length else f"max {words} words",
             "spoken_as": self.spoken_text(text, dj),
             "include": include,
-            "just_played": f"{prev['title']} by {prev.get('artist')}" if prev else None,
+            "just_played": ", ".join(f"{s['title']} by {s.get('artist')}" for s in played) or None,
             "up_next": f"{nxt['title']} by {nxt.get('artist')}",
             "audio": f"/api/booth/audio/{self.sid}/{path.name}",
             "source": "claude" if self.writer.active() else "template",
             "seconds": {"write": round(wrote, 1), "speak": round(time.monotonic() - started - wrote, 1)},
         }
 
-    async def write_break(self, prev: dict | None, nxt: dict, phase: str) -> tuple[str, BreakRequest, str]:
-        """Decide who talks, what about and for how long, and write it: (dj_id, request, text)."""
-        eta = self.last_eta = self._eta(prev)
+    async def write_break(self, played: list[dict], nxt: dict, phase: str) -> tuple[str, BreakRequest, str]:
+        """Decide who talks, what about and for how long, and write it: (dj_id, request, text).
+
+        `played` are the songs since the last break that haven't been named yet.
+        """
+        eta = self.last_eta = self._eta(played)
         dj_id = self.st.dj_at(eta)
         handoff = self.cfg.djs[self.on_air_dj].name if self.on_air_dj and self.on_air_dj != dj_id else None
         length, words, max_extras = self.pick_length()
-        include = self.pick_segments(prev, phase, max_extras)
-        req = await self.build_break_request(prev, nxt, phase, dj_id, include, eta, handoff, words, length)
+        include = self.pick_segments(played, phase, max_extras)
+        req = await self.build_break_request(played, nxt, phase, dj_id, include, eta, handoff, words, length)
         text = await self.writer.write(req, self.cfg.djs[dj_id], self.st)
         return dj_id, req, text
 
-    async def _prepare_break(self, prev: dict | None, nxt: dict, phase: str) -> Item | None:
-        dj_id, _, text = await self.write_break(prev, nxt, phase)
+    async def _prepare_break(self, played: list[dict], nxt: dict, phase: str) -> tuple[Item | None, BreakRequest]:
+        dj_id, req, text = await self.write_break(played, nxt, phase)
         dj = self.cfg.djs[dj_id]
         try:
             path = await self.speak(text, dj)
         except Exception as e:
             log.error("[%s] TTS failed %d times (%s); skipping this break", self.sid, TTS_ATTEMPTS, e)
-            return None
+            return None, req
         self.on_air_dj = dj_id
         eta = self.last_eta.strftime("%-I:%M:%S %p") if self.last_eta else "?"
         log.info("[%s] prepared break (expected on air ~%s) %s: %s", self.sid, eta, dj.name, text)
@@ -570,5 +595,5 @@ class Station:
             text=text,
             gain=dj.gain,
             overlap=self.st.talk.overlap_seconds,
-            about=break_subjects(prev, nxt),
-        )
+            about=break_subjects(played, req.up_next),
+        ), req

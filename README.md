@@ -52,6 +52,10 @@ radio-kokoro               local TTS (OpenAI-compatible API)
   everything said about its artists in the last 3 days (`talk.recent_breaks`,
   `talk.memory_days`), so facts aren't retold. The DJ only mentions the time on
   time checks, sign-on and shift changes.
+- **Breaks:** every `talk.every_n_tracks` songs (2 by default). Each song is
+  named on air exactly once: by the break after it, or by the one before it if
+  that break introduces it. In a deep dive the DJ introduces the run of songs,
+  then chimes in every `deep_dive.talk_every_n_tracks` (3) with a fact.
 - **Break lengths:** `talk.lengths` gives each station short/medium/long
   breaks with weights; `extras` caps how many optional bits (fun fact, stats,
   ...) a break that long gets.
@@ -67,8 +71,11 @@ radio-kokoro               local TTS (OpenAI-compatible API)
   it?".
 - **Swapping voices:** TTS providers are named in `stations.yaml`. Any
   OpenAI-compatible speech API works with `type: openai`; ElevenLabs is built in.
-  Add the key to the `radio-dj` environment and point a DJ's `tts:` at it. New
-  provider types are a small class in `app/tts.py`.
+  Add the key to the `radio-dj` environment, give the DJ a voice for that
+  provider under `voices:`, and point its `tts:` at it. Each provider only gets
+  its own entry, so Kokoro voices and speeds never reach ElevenLabs. ElevenLabs
+  needs no SDK: the key only needs Text to Speech access. New provider types
+  are a small class in `app/tts.py`.
 - DJ scripts come from Claude (`claude-haiku-5-5`) when `ANTHROPIC_API_KEY` is
   set. With no key, DJs read a plain "That was X by Y" template. If the key is
   rejected, they use the template and try Claude again an hour later. Any

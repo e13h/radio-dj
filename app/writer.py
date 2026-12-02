@@ -33,8 +33,8 @@ class BreakRequest:
     kind: str  # normal | sign_on | deep_dive_start | deep_dive_track | deep_dive_end
     max_words: int = 60
     length: str = ""  # name of the rolled length tier, e.g. "short"
-    just_played: dict | None = None
-    up_next: dict | None = None
+    just_played: list[dict] = field(default_factory=list)  # not yet named on air, oldest first
+    up_next: dict | None = None  # only when this break introduces it
     include: list[str] = field(default_factory=list)
     air_time: str = ""  # only set when the break may mention the time (time check, sign-on, shift change)
     handoff_from: str | None = None  # previous DJ's name when a shift changes
@@ -54,8 +54,12 @@ def song_brief(s: dict | None) -> dict | None:
 
 
 INSTRUCTIONS = {
-    "back_announce": "Say what just played (title and artist).",
-    "coming_up": "Tease what's coming up next (title and artist).",
+    "back_announce": (
+        "Name the songs in already_played (title and artist), oldest first. They have finished playing, so "
+        "talk about them in the past tense, and nobody has named them on air yet. With two or three, work them "
+        "in naturally rather than as a list."
+    ),
+    "coming_up": "Introduce up_next (title and artist): it plays right after you finish talking.",
     "fun_fact": (
         "Share one short tidbit, best first: the story behind one of the songs (what it's about, how it "
         "was written or recorded) from song_notes; a connection between the song that just played and the "
@@ -77,13 +81,13 @@ INSTRUCTIONS = {
 KIND_INSTRUCTIONS = {
     "sign_on": "The station is just starting up. Welcome listeners and introduce the first song.",
     "deep_dive_start": (
-        "Announce an artist deep dive: we're about to play every track in the library by this "
-        "artist, in order. Give a little background on the artist from the notes, then introduce "
-        "the first track."
+        "Announce that we're going to spend a while with this artist: a run of their songs from the "
+        "library, in order, with you chiming in every few songs. Give a little background on the "
+        "artist from the notes, then introduce the first track."
     ),
     "deep_dive_track": (
-        "We're in the middle of an artist deep dive. Connect the track that just played to the "
-        "next one and drop a bit of the artist's story along the way, never one already told."
+        "We're partway through a run of songs by this artist, and you're chiming in between a few of "
+        "them. Share one interesting thing, never one already told, and keep the run going."
     ),
     "deep_dive_end": (
         "The artist deep dive just wrapped up. Close it out briefly, then go back to "
@@ -119,6 +123,8 @@ How you talk:
 - Write exactly the words you will say on air. They go straight to text-to-speech, so no stage directions, sound effects, emoji, markdown, or lists.
 - Reply with only the final script, once. Don't count words, show a draft, or revise in your reply: everything you write is read out.
 - Write things the way they are spoken: "featuring" rather than "ft.", and spell out symbols.
+- Each song is named on air exactly once. Name only the songs in already_played, plus up_next when it's given; never name a song from recent_breaks again. If there's no up_next, don't tease or describe what's coming.
+- Don't fall into a formula like "That was X. Up next, Y." Vary how you open and where the song names go.
 - Stay under the word limit you're given. Short and punchy beats long.
 - Only state facts that appear in the provided notes, or that you are certain are true and widely known. If you're not sure, skip the fact and talk about the music instead. Never invent dates, chart positions, awards, or quotes.
 - Listeners have heard recent_breaks and already_said_about_these_artists. Never retell a fact from them, even reworded, and don't reuse their jokes, catchphrases, sign-offs or sentence shapes. Chart, sales and award stats are fine now and then, but not in two breaks running.
@@ -136,7 +142,7 @@ How you talk:
 
         context = {
             "approximate_air_time": req.air_time,
-            "just_played": song_brief(req.just_played),
+            "already_played": [song_brief(s) for s in req.just_played],
             "up_next": song_brief(req.up_next),
             "deep_dive": req.deep_dive,
             "song_notes": req.song_notes or None,
@@ -271,7 +277,8 @@ def template_break(req: BreakRequest, station: StationConfig) -> str:
     """Used when Claude is unavailable, so the station keeps talking."""
     parts = []
     if req.just_played:
-        parts.append(f"That was {req.just_played.get('title')} by {req.just_played.get('artist')}.")
+        names = " and ".join(f"{s.get('title')} by {s.get('artist')}" for s in req.just_played)
+        parts.append(f"You heard {names}.")
     if req.up_next:
         parts.append(f"Here's {req.up_next.get('title')} by {req.up_next.get('artist')}.")
     parts.append(f"You're listening to {station.name}.")
