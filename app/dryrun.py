@@ -27,7 +27,7 @@ from pathlib import Path
 import yaml
 
 from config import RadioConfig
-from station import WORDS_PER_SECOND, Station
+from station import WORDS_PER_SECOND, Station, break_subjects
 from store import Store
 from subsonic import Subsonic
 from writer import Writer
@@ -76,6 +76,10 @@ def wrap(text: str, width: int = 88, indent: str = "    ") -> str:
 
 async def run(args: argparse.Namespace) -> None:
     cfg = load(args.config)
+    if args.model:
+        cfg.llm.model = args.model
+    if args.no_research:
+        cfg.llm.research.enabled = False
     if args.station not in cfg.stations:
         sys.exit(f"unknown station {args.station!r}; stations.yaml has {', '.join(cfg.stations)}")
 
@@ -144,7 +148,7 @@ async def run(args: argparse.Namespace) -> None:
                 dj_id, req, text = await st.write_break(prev, song, "sign_on" if first else phase)
                 dj = cfg.djs[dj_id]
                 st.on_air_dj = dj_id
-                st.store.record_break(st.sid, dj_id, text)
+                st.store.record_break(st.sid, dj_id, text, break_subjects(prev, song))
                 st.tracks_since_talk = 0
                 words = len(text.split())
                 lengths[req.length or "-"] += 1
@@ -163,6 +167,9 @@ async def run(args: argparse.Namespace) -> None:
                 print(f"#{slot:<2} {label}")
                 print(f"    after:  {song_line(prev)}")
                 print(f"    before: {song_line(song)}")
+                for name, notes in req.song_notes.items():
+                    print(f"    research, {name}:")
+                    print(wrap(notes.replace("\n", " | "), indent="      "))
                 print(f"    {dj.name}, {words} words (~{words / WORDS_PER_SECOND:.0f}s):")
                 print(wrap(text))
                 spoken = st.spoken_text(text, dj)
@@ -202,6 +209,8 @@ def main() -> None:
         "--deep-dive", nargs="?", const="", metavar="ARTIST", help="start with an artist deep dive (no name: random)"
     )
     p.add_argument("--sign-on", action="store_true", help="start with the station's sign-on break")
+    p.add_argument("--model", help="write the breaks with this model instead of llm.model, e.g. claude-sonnet-5-5")
+    p.add_argument("--no-research", action="store_true", help="skip web research for fun facts")
     p.add_argument("-v", "--verbose", action="store_true", help="show service logs")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")

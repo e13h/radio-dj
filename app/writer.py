@@ -36,12 +36,14 @@ class BreakRequest:
     just_played: dict | None = None
     up_next: dict | None = None
     include: list[str] = field(default_factory=list)
-    air_time: str = ""
+    air_time: str = ""  # only set when the break may mention the time (time check, sign-on, shift change)
     handoff_from: str | None = None  # previous DJ's name when a shift changes
     artist_notes: dict[str, str] = field(default_factory=dict)  # artist -> bio excerpt
     stats: dict | None = None
     deep_dive: dict | None = None  # artist, track_number, total_tracks
-    recent_breaks: list[str] = field(default_factory=list)
+    recent_breaks: list[str] = field(default_factory=list)  # this station's, newest first
+    already_said: dict[str, list[str]] = field(default_factory=dict)  # artist -> past breaks about them
+    song_notes: dict[str, str] = field(default_factory=dict)  # "Title by Artist" -> web research notes
 
 
 def song_brief(s: dict | None) -> dict | None:
@@ -54,12 +56,21 @@ def song_brief(s: dict | None) -> dict | None:
 INSTRUCTIONS = {
     "back_announce": "Say what just played (title and artist).",
     "coming_up": "Tease what's coming up next (title and artist).",
-    "fun_fact": "Share one short, interesting fact about the artist or song, from the notes if possible.",
+    "fun_fact": (
+        "Share one short tidbit, best first: the story behind one of the songs (what it's about, how it "
+        "was written or recorded) from song_notes; a connection between the song that just played and the "
+        "next one; and only failing those, something from artist_notes. It must be new to listeners: "
+        "nothing already in already_said_about_these_artists or recent_breaks. If you have nothing new, "
+        "skip the tidbit."
+    ),
     "stats": (
         "Mention something from the listening stats (top songs, heavy rotation, top artists, "
         "or songs never played yet). These are this household's own plays, not global charts."
     ),
-    "time_check": "Give a casual time check based on approximate_air_time, rounded loosely (\"coming up on half past one\").",
+    "time_check": (
+        "Give a casual time check from approximate_air_time. It's an estimate of when this airs, so keep it "
+        "loose (\"coming up on half past one\"), never exact to the minute."
+    ),
     "station_id": "Say the station name.",
 }
 
@@ -72,7 +83,7 @@ KIND_INSTRUCTIONS = {
     ),
     "deep_dive_track": (
         "We're in the middle of an artist deep dive. Connect the track that just played to the "
-        "next one and drop a bit of the artist's story along the way."
+        "next one and drop a bit of the artist's story along the way, never one already told."
     ),
     "deep_dive_end": (
         "The artist deep dive just wrapped up. Close it out briefly, then go back to "
@@ -110,8 +121,9 @@ How you talk:
 - Write things the way they are spoken: "featuring" rather than "ft.", and spell out symbols.
 - Stay under the word limit you're given. Short and punchy beats long.
 - Only state facts that appear in the provided notes, or that you are certain are true and widely known. If you're not sure, skip the fact and talk about the music instead. Never invent dates, chart positions, awards, or quotes.
-- Don't reuse jokes, facts, or phrasings from your recent breaks.
-- Breaks are recorded a few minutes before they air. If you mention the time, day or time of day, go by approximate_air_time, not when you're writing. It's an estimate, so keep times loose ("just before half past one", "around one thirty") rather than exact to the minute.
+- Listeners have heard recent_breaks and already_said_about_these_artists. Never retell a fact from them, even reworded, and don't reuse their jokes, catchphrases, sign-offs or sentence shapes. Chart, sales and award stats are fine now and then, but not in two breaks running.
+- Don't mention the time, day or time of day unless you're asked for a time check, signing on, or starting a shift.
+- Tell tidbits as things you know. Never name websites, critics or other sources, and skip credits, studios and running times.
 - Play counts and stats come from this household's own listening, never from global charts; describe them that way."""
 
     def user_prompt(self, req: BreakRequest, station: StationConfig) -> str:
@@ -127,9 +139,11 @@ How you talk:
             "just_played": song_brief(req.just_played),
             "up_next": song_brief(req.up_next),
             "deep_dive": req.deep_dive,
+            "song_notes": req.song_notes or None,
             "artist_notes": req.artist_notes or None,
             "listening_stats": req.stats,
-            "your_recent_breaks": req.recent_breaks or None,
+            "recent_breaks": req.recent_breaks or None,
+            "already_said_about_these_artists": req.already_said or None,
         }
         context = {k: v for k, v in context.items() if v}
         task_lines = "\n".join(f"- {t}" for t in tasks)
@@ -192,6 +206,59 @@ How you talk:
             return None
         text = "".join(b.text for b in resp.content if b.type == "text").strip()
         return text or None
+
+    async def research(self, song: dict) -> str | None:
+        """Look a song up on the web: short notes for the DJ (never read out as-is).
+
+        Returns "" when nothing reliable turned up, None when research is off or failed.
+        """
+        rc = self.cfg.research
+        if not (rc.enabled and self.active() and song.get("title") and song.get("artist")):
+            return None
+        about = f'"{song["title"]}" by {song["artist"]}' + "".join(
+            f", {k} {song[k]}" for k in ("album", "year") if song.get(k)
+        )
+        messages: list = [{"role": "user", "content": RESEARCH_PROMPT.format(song=about)}]
+        try:
+            for _ in range(3):  # a long search turn can pause; send it back to continue
+                resp = await self.client.messages.create(
+                    model=rc.model or self.cfg.model,
+                    max_tokens=2000,
+                    system=RESEARCH_SYSTEM,
+                    messages=messages,
+                    tools=[{"type": rc.tool, "name": "web_search", "max_uses": rc.max_searches}],
+                )
+                if resp.stop_reason != "pause_turn":
+                    break
+                messages = [messages[0], {"role": "assistant", "content": resp.content}]
+        except Exception as e:
+            log.warning("Song research failed for %s (%s)", about, e)
+            return None
+        if resp.stop_reason == "refusal":
+            return ""
+        return research_notes(resp.content)
+
+
+RESEARCH_SYSTEM = (
+    "You research songs for a radio DJ. You find the story behind a song that a listener would enjoy "
+    "hearing about in one or two sentences, and you only report what your search results support."
+)
+RESEARCH_PROMPT = """Search the web for {song}.
+
+Write 1 to 3 notes a listener would enjoy hearing about this song: what it's about, the story of how or why it was written or recorded, a song it borrows from or answers, a famous cover, or a memorable place it was used.
+
+Leave out: chart positions, sales and certifications (unless truly remarkable), the artist's general biography, songwriter and producer credit lists, studios, running times, track numbers, critics' opinions, fan interpretations, and anything the sources disagree on. Better one good note than three dull ones.
+
+Write each note as one plain sentence in your own words: no quotes from the sources, no website or publication names. Only include what the search results support. Reply with just the notes, one per line. If nothing about this specific song is worth telling, reply with exactly NONE."""
+
+
+def research_notes(content: list) -> str:
+    """The notes from a research reply: text after the last search result, or "" for NONE."""
+    last_result = max((i for i, b in enumerate(content) if b.type == "web_search_tool_result"), default=-1)
+    text = "".join(b.text for b in content[last_result + 1 :] if b.type == "text").strip()
+    if not text or re.fullmatch(r"\W*NONE\W*", text):
+        return ""
+    return text
 
 
 def clean_for_speech(text: str) -> str:

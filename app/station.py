@@ -48,6 +48,7 @@ class Item:
     gain: str | None = None
     cue_out: float | None = None  # stop playback after this many seconds
     overlap: float = 0.0  # voice only: seconds of overlap with the music around it
+    about: list[str] = field(default_factory=list)  # voice only: artists the break talks about
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started_at: float | None = None
 
@@ -73,6 +74,11 @@ class Item:
             d["dj"] = self.dj
             d["text"] = self.text
         return d
+
+
+def break_subjects(prev: dict | None, nxt: dict | None) -> list[str]:
+    """The artists a break between these two songs is about."""
+    return list(dict.fromkeys(s["artist"] for s in (prev, nxt) if s and s.get("artist")))
 
 
 class Station:
@@ -221,7 +227,7 @@ class Station:
         self.now_playing = item
         if item.kind == "voice":
             log.info("[%s] ON AIR %s: %s", self.sid, item.dj, item.text)
-            self.store.record_break(self.sid, item.dj or "", item.text or "")
+            self.store.record_break(self.sid, item.dj or "", item.text or "", item.about)
             return
         log.info("[%s] ON AIR %s - %s", self.sid, item.artist, item.title)
         assert item.song
@@ -436,20 +442,43 @@ class Station:
             just_played=prev,
             up_next=nxt,
             include=include,
-            air_time=when.strftime("%A %-I:%M %p"),
             handoff_from=handoff_from,
-            recent_breaks=[b["text"] for b in self.store.recent_breaks(self.sid, 4) if b["dj"] == dj_id],
         )
+        # The time only goes in when the DJ may say it, so it doesn't creep into every break.
+        if "time_check" in include or phase == "sign_on" or handoff_from:
+            req.air_time = when.strftime("%A %-I:%M %p")
+        talk = self.st.talk
+        req.recent_breaks = [b["text"] for b in self.store.recent_breaks(self.sid, talk.recent_breaks)]
+        said = self.store.said_about(self.sid, break_subjects(prev, nxt), time.time() - talk.memory_days * 86400)
+        recent = set(req.recent_breaks)
+        req.already_said = {a: kept for a, texts in said.items() if (kept := [t for t in texts if t not in recent])}
         if "fun_fact" in include:
             for song in (prev, nxt):
                 if bio := await self._bio(song):
                     req.artist_notes[bio[0]] = bio[1]
+                if notes := await self._song_notes(song):
+                    req.song_notes[f'{song["title"]} by {song["artist"]}'] = notes
         if "stats" in include:
             req.stats = selection.library_stats(self.songs, time.time())
             req.stats["this_station_last_7_days"] = self.store.station_top(self.sid, time.time() - 7 * 86400)
         if self.dive_info and phase.startswith("deep_dive"):
             req.deep_dive = {k: v for k, v in self.dive_info.items() if k != "artist_id"}
         return req
+
+    async def _song_notes(self, song: dict | None) -> str:
+        """Web research notes for a song, looked up once and kept for research.keep_days."""
+        if not song or not song.get("title") or not song.get("artist"):
+            return ""
+        artist, title = song["artist"], song["title"]
+        since = time.time() - self.cfg.llm.research.keep_days * 86400
+        notes = self.store.song_notes(artist, title, since)
+        if notes is None:
+            notes = await self.writer.research(song)
+            if notes is None:  # research off or failed: try again another time
+                return ""
+            self.store.save_song_notes(artist, title, notes)
+            log.info("[%s] researched %s - %s: %s", self.sid, artist, title, notes.replace("\n", " | ") or "nothing found")
+        return notes
 
     def spoken_text(self, text: str, dj: DJConfig) -> str:
         """The text as sent to TTS, with pronunciation fixes applied."""
@@ -541,4 +570,5 @@ class Station:
             text=text,
             gain=dj.gain,
             overlap=self.st.talk.overlap_seconds,
+            about=break_subjects(prev, nxt),
         )

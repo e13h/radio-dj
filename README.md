@@ -44,6 +44,14 @@ radio-kokoro               local TTS (OpenAI-compatible API)
   `af_heart+af_bella` work), speed, break type and segments, and compare takes
   side by side. Each take shows the `stations.yaml` snippet for those settings.
   Nothing there changes the live stations.
+- **Fun facts and memory:** when a break includes a fun fact, the songs are
+  first looked up on the web (`llm.research`, Sonnet by default, at most 2
+  searches per song) for the story behind them: what a song is about, how it
+  was made, what it borrows from. The notes are kept for 90 days, so each song
+  is researched once. Every break also gets the station's last 10 breaks and
+  everything said about its artists in the last 3 days (`talk.recent_breaks`,
+  `talk.memory_days`), so facts aren't retold. The DJ only mentions the time on
+  time checks, sign-on and shift changes.
 - **Break lengths:** `talk.lengths` gives each station short/medium/long
   breaks with weights; `extras` caps how many optional bits (fun fact, stats,
   ...) a break that long gets.
@@ -106,6 +114,8 @@ the selfhosted compose file.
   (or the bot). It's off by default so the radio doesn't inflate your stats.
 - History lives in `/data/radio.db` (SQLite).
 - The model is `claude-haiku-5-5` at `effort: low`: one short request per song.
+  Song research uses `claude-sonnet-5-5` with web search, once per song per 90
+  days (`llm.research`; `enabled: false` turns it off).
   For livelier writing, set `llm.model: claude-sonnet-5-5` (and
   `fallbacks: true` if you want server-side refusal fallback).
 
@@ -146,6 +156,7 @@ export NAVIDROME_USER=radio-bot NAVIDROME_PASSWORD=... ANTHROPIC_API_KEY=...
 ```
 
 Options: `-n 6` (number of breaks), `--deep-dive [ARTIST]`, `--sign-on`,
+`--model claude-sonnet-5-5` (compare writers), `--no-research`,
 `--history` (start from the local demo's play history),
 `--config path/to/stations.yaml`, `--help`.
 On the server: `docker compose exec radio-dj python dryrun.py main --config /config/stations.yaml`.

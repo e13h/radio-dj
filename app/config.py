@@ -16,11 +16,24 @@ from pydantic import BaseModel, Field, model_validator
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
+class ResearchConfig(BaseModel):
+    """Web research for fun-fact breaks: stories behind songs, saved per song."""
+
+    enabled: bool = True
+    # Sonnet: Haiku's notes mixed in source quotes and fan claims. Each song is
+    # researched once per keep_days, so this costs little. None = llm.model.
+    model: str | None = "claude-sonnet-5-5"
+    max_searches: int = Field(default=2, ge=1)  # per song
+    keep_days: float = 90  # reuse a song's notes (or "nothing found") this long
+    tool: str = "web_search_20250305"  # Anthropic web search tool version
+
+
 class LLMConfig(BaseModel):
     model: str = "claude-haiku-5-5"
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     # Server-side refusal fallback. Only some models support it (not Haiku).
     fallbacks: bool = False
+    research: ResearchConfig = Field(default_factory=ResearchConfig)
 
 
 class TTSProviderConfig(BaseModel):
@@ -107,6 +120,11 @@ class TalkConfig(BaseModel):
     # over the end of the outgoing song and the intro of the next one.
     overlap_seconds: float = Field(default=0.0, ge=0.0, le=3.0)
     segments: Segments = Field(default_factory=Segments)
+    # The DJ sees this station's last N breaks (any DJ), to avoid reusing phrases...
+    recent_breaks: int = Field(default=10, ge=0)
+    # ...and everything said about this break's artists in the last N days, to
+    # avoid retelling facts.
+    memory_days: float = Field(default=3, ge=0)
 
 
 class RotationConfig(BaseModel):

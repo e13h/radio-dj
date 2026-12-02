@@ -15,6 +15,13 @@ llm:
   model: claude-haiku-5-5   # cheapest/fastest; try claude-sonnet-5-5 for livelier breaks
   effort: low               # breaks are short; low effort keeps them quick and cheap
   fallbacks: false          # server-side refusal fallback; Haiku doesn't support it
+  # Fun-fact breaks look the songs up on the web first (stories behind songs).
+  # Each song is researched once and the notes kept for keep_days.
+  # research:
+  #   enabled: true
+  #   model: claude-sonnet-5-5  # cleaner, more reliable notes than Haiku
+  #   max_searches: 2           # per song ($10 per 1,000 searches)
+  #   keep_days: 90
 
 # Voices. A DJ picks a provider by name (or uses default_provider).
 #   type: openai      -> any OpenAI-compatible /v1/audio/speech server

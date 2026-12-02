@@ -1,4 +1,4 @@
-"""SQLite history: what aired, what the DJs said, which artists got deep dives."""
+"""SQLite history: what aired, what the DJs said (and about whom), deep dives, song research."""
 
 from __future__ import annotations
 
@@ -23,6 +23,20 @@ CREATE TABLE IF NOT EXISTS breaks (
     aired_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS breaks_station_time ON breaks (station, aired_at);
+-- One row per artist a break was about, so the DJ can be told what it already said.
+CREATE TABLE IF NOT EXISTS said (
+    station TEXT NOT NULL,
+    artist TEXT NOT NULL,  -- casefolded name
+    text TEXT NOT NULL,
+    said_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS said_artist_time ON said (station, artist, said_at);
+-- Web research notes per song, shared by all stations. Empty notes = nothing found.
+CREATE TABLE IF NOT EXISTS song_notes (
+    song TEXT PRIMARY KEY,  -- casefolded "artist|title"
+    notes TEXT NOT NULL,
+    researched_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS deep_dives (
     station TEXT NOT NULL,
     artist_id TEXT NOT NULL,
@@ -45,8 +59,43 @@ class Store:
         )
         self.db.commit()
 
-    def record_break(self, station: str, dj: str, text: str) -> None:
-        self.db.execute("INSERT INTO breaks VALUES (?, ?, ?, ?)", (station, dj, text, time.time()))
+    def record_break(self, station: str, dj: str, text: str, about: list[str] = ()) -> None:
+        """Record a break that aired, and the artists it was about."""
+        now = time.time()
+        self.db.execute("INSERT INTO breaks VALUES (?, ?, ?, ?)", (station, dj, text, now))
+        self.db.executemany(
+            "INSERT INTO said VALUES (?, ?, ?, ?)",
+            [(station, a.casefold(), text, now) for a in dict.fromkeys(about) if a],
+        )
+        self.db.commit()
+
+    def said_about(self, station: str, artists: list[str], since: float, limit: int = 10) -> dict[str, list[str]]:
+        """artist -> what this station's DJs said about them since `since`, newest first."""
+        out = {}
+        for artist in dict.fromkeys(a for a in artists if a):
+            rows = self.db.execute(
+                "SELECT text FROM said WHERE station = ? AND artist = ? AND said_at >= ? ORDER BY said_at DESC LIMIT ?",
+                (station, artist.casefold(), since, limit),
+            )
+            if texts := [r["text"] for r in rows]:
+                out[artist] = texts
+        return out
+
+    @staticmethod
+    def _song_key(artist: str, title: str) -> str:
+        return f"{artist.casefold()}|{title.casefold()}"
+
+    def song_notes(self, artist: str, title: str, since: float) -> str | None:
+        """Research notes newer than `since`: "" if research found nothing, None if not researched."""
+        row = self.db.execute(
+            "SELECT notes FROM song_notes WHERE song = ? AND researched_at >= ?", (self._song_key(artist, title), since)
+        ).fetchone()
+        return None if row is None else row["notes"]
+
+    def save_song_notes(self, artist: str, title: str, notes: str) -> None:
+        self.db.execute(
+            "INSERT OR REPLACE INTO song_notes VALUES (?, ?, ?)", (self._song_key(artist, title), notes, time.time())
+        )
         self.db.commit()
 
     def record_deep_dive(self, station: str, artist_id: str, artist: str) -> None:
